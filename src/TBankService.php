@@ -62,6 +62,8 @@ final readonly class TBankService implements AcquiringService, Guided
     private const MEASURE = 'шт';
     private const CLOSING = '../cashbox/SendClosingReceipt';
     private const FINAL_FAILURES = ['REJECTED', 'CANCELED', 'DEADLINE_EXPIRED', 'AUTH_FAIL'];
+    private const REFUNDED = 'REFUNDED';
+    private const REFUNDS = ['REFUNDING', 'ASYNC_REFUNDING', self::REFUNDED];
     private const NO_RECEIPT = 'none';
     private const TAXATIONS = ['osn', 'usn_income', 'usn_income_outcome', 'esn', 'patent'];
     private const VATS = ['none', 'vat0', 'vat5', 'vat7', 'vat10', 'vat22', 'vat105', 'vat107', 'vat110', 'vat122'];
@@ -256,6 +258,27 @@ final readonly class TBankService implements AcquiringService, Guided
         }
     }
 
+    public function refund(Payment $payment): bool
+    {
+        $operation = ['PaymentId' => $payment->getOperationId()];
+        $answer = $this->accepted($this->call('GetState', $operation));
+        if (!\in_array($answer['Status'] ?? null, self::REFUNDS, true)) {
+            $answer = $this->accepted($this->call('Cancel', $operation));
+        }
+
+        return self::REFUNDED === ($answer['Status'] ?? null);
+    }
+
+    /**
+     * @param array<mixed> $answer
+     *
+     * @return array<mixed>
+     */
+    private function accepted(array $answer): array
+    {
+        return true === ($answer['Success'] ?? null) ? $answer : throw new PaymentFailed(self::fault($answer, 'the bank did not accept the refund'));
+    }
+
     /** @return array<string, mixed> */
     private function init(Payment $payment, Addresses $addresses): array
     {
@@ -290,7 +313,7 @@ final readonly class TBankService implements AcquiringService, Guided
             throw new PaymentFailed(self::fault($data, 'the bank did not accept the order'));
         }
 
-        $payment->setOperationId((string) $operation)->markAdvance($receipts && \in_array($method, self::ADVANCES, true));
+        $payment->setOperationId((string) $operation)->markAdvance($receipts && \in_array($method, self::ADVANCES, true) && !$payment->isSettled());
 
         return $data;
     }
@@ -350,10 +373,11 @@ final readonly class TBankService implements AcquiringService, Guided
             'Quantity' => $item['quantity'],
             'Amount' => Money::toMinorUnits($item['price']) * $item['quantity'],
             'Tax' => $this->settings->get(self::VAT),
-            'PaymentMethod' => $method,
+            'PaymentMethod' => $item['settled'] ?? false ? self::SETTLED : $method,
             'PaymentObject' => match (ItemSubject::tryFrom($item['subject'] ?? '')) {
                 ItemSubject::Goods => 'commodity',
                 ItemSubject::Service => 'service',
+                ItemSubject::IntellectualActivity => 'intellectual_activity',
                 null => $this->settings->get($object),
             },
             'MeasurementUnit' => self::MEASURE,
